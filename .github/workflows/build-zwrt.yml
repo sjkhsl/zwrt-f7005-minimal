@@ -18,14 +18,18 @@ concurrency:
 
 env:
   DEVICE: zte_f7005mv3
+  CONFIG_FILE: configs/f7005mv3-minimal.config
+  CCACHE_COMPILERCHECK: content
+  CCACHE_SLOPPINESS: file_macro,locale,time_macros
+  CCACHE_MAXSIZE: 4G
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 300
 
     steps:
-      - name: Checkout build workflow repository
+      - name: Checkout build repository
         uses: actions/checkout@v4
 
       - name: Show runner resources
@@ -51,78 +55,64 @@ jobs:
 
       - name: Install OpenWrt/ImmortalWrt build dependencies
         run: |
-          sudo apt-get update
+          sudo apt-get update -y
           sudo apt-get install -y \
-            build-essential clang llvm lld dwarves \
-            flex bison g++ gawk gcc-multilib g++-multilib \
-            gettext git libncurses-dev libssl-dev \
-            python3 python3-dev python3-setuptools \
-            rsync unzip zlib1g-dev file wget curl ca-certificates \
-            subversion libelf-dev swig time patch \
-            autoconf automake autopoint bzip2 libtool pkg-config \
-            libzstd-dev cpio device-tree-compiler lzma xz-utils ccache
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler file flex gawk gettext \
+            gcc-multilib g++-multilib git gperf haveged help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
+            libssl-dev libtool libyaml-dev lld llvm ninja-build p7zip p7zip-full patch \
+            pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo time \
+            uglifyjs upx-ucl unzip wget xmlto xsltproc xxd zlib1g-dev zstd
           clang --version | head -1
           ccache --version | head -1
           df -h /
 
       - name: Shallow clone fxfall/ZWRT next (pure upstream)
+        id: zwrt
         run: |
-          git clone --depth 1 --branch next https://github.com/fxfall/ZWRT.git ZWRT
-          cd ZWRT
-          echo "upstream_commit=$(git rev-parse --short HEAD)"
-          git log -1 --format='%h %ad %s' --date=iso
+          git clone --depth 1 --branch next https://github.com/fxfall/ZWRT.git zwrt
+          SHA=$(git -C zwrt rev-parse --short HEAD)
+          DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
+          AUTO_TAG="zwrt-f7005mv3-${DATE}-${SHA}"
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="$AUTO_TAG"; fi
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$SHA"
+          echo "release_tag=$TAG"
+          git -C zwrt log -1 --format='%h %ad %s' --date=iso
 
-      - name: Install upstream feeds only
-        working-directory: ZWRT
+      # Restore after clone, as issue #269 notes: an existing zwrt/ directory
+      # would make git clone fail.
+      - name: Restore ccache and dl cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            zwrt/.ccache
+            zwrt/dl
+          key: zwrt-ccache-${{ hashFiles('configs/**') }}-${{ github.run_id }}
+          restore-keys: |
+            zwrt-ccache-${{ hashFiles('configs/**') }}-
+            zwrt-ccache-
+
+      - name: Update and install upstream feeds
+        working-directory: zwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Restore dl cache
-        uses: actions/cache@v4
-        with:
-          path: ZWRT/dl
-          key: zwrt-f7005mv3-dl-${{ github.run_id }}
-          restore-keys: |
-            zwrt-f7005mv3-dl-
-
-      - name: Restore ccache
-        uses: actions/cache@v4
-        with:
-          path: ZWRT/.ccache
-          key: zwrt-f7005mv3-ccache-${{ github.run_id }}
-          restore-keys: |
-            zwrt-f7005mv3-ccache-
-
-      - name: Generate minimal .config and run defconfig
-        working-directory: ZWRT
+      - name: Apply minimal config and validate defconfig
+        working-directory: zwrt
         env:
-          CCACHE_DIR: ${{ github.workspace }}/ZWRT/.ccache
-          CCACHE_COMPILERCHECK: content
-          CCACHE_SLOPPINESS: file_macro,locale,time_macros
-          CCACHE_MAXSIZE: 2G
+          CCACHE_DIR: ${{ github.workspace }}/zwrt/.ccache
+          ENABLE_CCACHE: "true"
         run: |
           set -o pipefail
-          cat > .config <<'EOF'
-          CONFIG_TARGET_zte=y
-          CONFIG_TARGET_zte_zx279133=y
-          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
-          CONFIG_TARGET_ROOTFS_INITRAMFS=y
-          CONFIG_TARGET_ROOTFS_SQUASHFS=y
-          CONFIG_DEVEL=y
-          CONFIG_CCACHE=y
-
-          # Default PON LuCI and Simplified Chinese base translation
-          CONFIG_PACKAGE_luci-app-zte-pon=y
-          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
-
-          # ZTE dedicated IPTV suite + verified zh-cn translations
-          CONFIG_PACKAGE_luci-app-zte-iptv=y
-          CONFIG_PACKAGE_zte-iptv-omcproxy=y
-          CONFIG_PACKAGE_zte-iptv-msd=y
-          CONFIG_PACKAGE_luci-i18n-zte-pon-zh-cn=y
-          CONFIG_PACKAGE_luci-i18n-zte-iptv-zh-cn=y
-          EOF
+          cp "../${CONFIG_FILE}" .config
+          printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> .config
 
           check_config() {
             local fail=0 sym
@@ -133,6 +123,7 @@ jobs:
               CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3 \
               CONFIG_TARGET_ROOTFS_INITRAMFS \
               CONFIG_TARGET_ROOTFS_SQUASHFS \
+              CONFIG_DEVEL \
               CONFIG_CCACHE \
               CONFIG_PACKAGE_luci-app-zte-pon \
               CONFIG_PACKAGE_luci-i18n-base-zh-cn \
@@ -174,22 +165,8 @@ jobs:
           grep -i '^warning' defconfig.log || true
           if ! check_config; then
             echo "==> symbols dropped by Kconfig; retrying defconfig with the same minimal config"
-            cat >> .config <<'EOF'
-          CONFIG_TARGET_zte=y
-          CONFIG_TARGET_zte_zx279133=y
-          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
-          CONFIG_TARGET_ROOTFS_INITRAMFS=y
-          CONFIG_TARGET_ROOTFS_SQUASHFS=y
-          CONFIG_DEVEL=y
-          CONFIG_CCACHE=y
-          CONFIG_PACKAGE_luci-app-zte-pon=y
-          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
-          CONFIG_PACKAGE_luci-app-zte-iptv=y
-          CONFIG_PACKAGE_zte-iptv-omcproxy=y
-          CONFIG_PACKAGE_zte-iptv-msd=y
-          CONFIG_PACKAGE_luci-i18n-zte-pon-zh-cn=y
-          CONFIG_PACKAGE_luci-i18n-zte-iptv-zh-cn=y
-          EOF
+            cp "../${CONFIG_FILE}" .config
+            printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> .config
             make defconfig 2>&1 | tee -a defconfig.log
             if ! check_config; then
               echo "::error::minimal .config is missing required target/packages after defconfig"
@@ -200,27 +177,27 @@ jobs:
           grep -E '^CONFIG_PACKAGE_(luci-app-zte-pon|luci-i18n-base-zh-cn|luci-app-zte-iptv|zte-iptv-omcproxy|zte-iptv-msd|luci-i18n-zte-pon-zh-cn|luci-i18n-zte-iptv-zh-cn)=y$' .config | sort
 
       - name: Download sources
-        working-directory: ZWRT
-        env:
-          CCACHE_DIR: ${{ github.workspace }}/ZWRT/.ccache
-        run: make -j"$(nproc)" download
+        working-directory: zwrt
+        run: |
+          make download -j"$(nproc)"
+          find dl -size -1024c -exec rm -f {} \;
 
       - name: Build firmware
-        working-directory: ZWRT
+        working-directory: zwrt
         env:
-          CCACHE_DIR: ${{ github.workspace }}/ZWRT/.ccache
-          CCACHE_COMPILERCHECK: content
-          CCACHE_SLOPPINESS: file_macro,locale,time_macros
-          CCACHE_MAXSIZE: 2G
+          CCACHE_DIR: ${{ github.workspace }}/zwrt/.ccache
         run: |
           set -o pipefail
           ccache -z || true
-          make -j"$(nproc)" 2>&1 | tee build.log
+          if ! make -j"$(nproc)" 2>&1 | tee build.log; then
+            echo "::warning::parallel build failed; retrying with make -j1 V=s"
+            make -j1 V=s 2>&1 | tee -a build.log
+          fi
           ccache -s || true
           df -h /
 
       - name: Verify manifest contains required packages
-        working-directory: ZWRT
+        working-directory: zwrt
         run: |
           man=$(find bin/targets -type f -name '*.manifest' ! -path '*/packages/*' | head -1)
           echo "manifest=$man"
@@ -248,25 +225,25 @@ jobs:
       - name: Collect firmware artifacts
         run: |
           set -euo pipefail
-          mkdir -p dist
-          find ZWRT/bin/targets -type f ! -path '*/packages/*' | sort
-          mapfile -t sysup < <(find ZWRT/bin/targets -type f -name '*squashfs-sysupgrade.bin' ! -path '*/packages/*')
-          mapfile -t initram < <(find ZWRT/bin/targets -type f -name '*initramfs.itb' ! -path '*/packages/*')
-          mapfile -t manifests < <(find ZWRT/bin/targets -type f -name '*.manifest' ! -path '*/packages/*')
-          mapfile -t sums < <(find ZWRT/bin/targets -type f -name 'sha256sums' ! -path '*/packages/*')
+          mkdir -p release
+          find zwrt/bin/targets -type f ! -path '*/packages/*' | sort
+          mapfile -t sysup < <(find zwrt/bin/targets -type f -name '*squashfs-sysupgrade.bin' ! -path '*/packages/*')
+          mapfile -t initram < <(find zwrt/bin/targets -type f -name '*initramfs.itb' ! -path '*/packages/*')
+          mapfile -t manifests < <(find zwrt/bin/targets -type f -name '*.manifest' ! -path '*/packages/*')
+          mapfile -t sums < <(find zwrt/bin/targets -type f -name 'sha256sums' ! -path '*/packages/*')
           [ "${#sysup[@]}" -ge 1 ] || { echo "::error::no squashfs-sysupgrade.bin"; exit 1; }
           [ "${#initram[@]}" -ge 1 ] || { echo "::error::no initramfs.itb"; exit 1; }
           [ "${#manifests[@]}" -ge 1 ] || { echo "::error::no .manifest"; exit 1; }
           [ "${#sums[@]}" -ge 1 ] || { echo "::error::no sha256sums"; exit 1; }
-          cp "${sysup[@]}" "${initram[@]}" "${manifests[@]}" "${sums[@]}" dist/
-          ls -lh dist/
-          (cd dist && sha256sum * > SHA256SUMS.verify && cat SHA256SUMS.verify)
+          cp "${sysup[@]}" "${initram[@]}" "${manifests[@]}" "${sums[@]}" release/
+          ls -lh release/
+          (cd release && sha256sum * > SHA256SUMS.verify && cat SHA256SUMS.verify)
 
       - name: Upload Actions artifact
         uses: actions/upload-artifact@v4
         with:
           name: zwrt-f7005mv3-minimal-${{ github.run_number }}
-          path: dist/
+          path: release/
           if-no-files-found: error
           retention-days: 14
 
@@ -275,15 +252,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then
-            TAG="zwrt-f7005mv3-$(date -u +%Y%m%d)-${GITHUB_RUN_NUMBER}"
-          fi
+          TAG="${{ steps.zwrt.outputs.tag }}"
           echo "release_tag=$TAG"
+          NOTES="Source: fxfall/ZWRT@next (${{ steps.zwrt.outputs.sha }}). Config: ${CONFIG_FILE}. Minimal F7005MV3 image with PON + IPTV + zh-cn; mcfast/proxy/zmesh/oc/audit excluded."
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
+            gh release upload "$TAG" release/* --clobber
           else
-            gh release create "$TAG" dist/* \
-              --title "ZWRT F7005MV3 minimal ${TAG}" \
-              --notes "Minimal ZWRT build for ZTE ZXHN F7005MV3 (zte/zx279133, profile zte_f7005mv3)."
+            gh release create "$TAG" release/* --title "ZWRT F7005MV3 minimal ${TAG}" --notes "$NOTES"
           fi
