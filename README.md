@@ -14,8 +14,8 @@
   - `tag`: 可选 Release 标签后缀（追加到自动 tag 后）
 - Runner: `ubuntu-24.04`；每次按矩阵单机型编译，不启用 `TARGET_MULTI_PROFILE`；ccache + dl 缓存
 - 上游源码：浅克隆 `next`，只执行上游 feeds；不引入第三方 feeds
-- 主题：固定 Tag 引入 `luci-theme-aurora@v1.4.0` 与 `luci-app-aurora-config@v1.2.5`，默认 LuCI 主题设为 Aurora，保留 bootstrap 兜底
-- 首次开机：`files/etc/uci-defaults/zzz-custom-defaults` 将主机名设为机型名（`F7005MV3` / `F7005TV3`），并设置 `luci.main.mediaurlbase=/luci-static/aurora`；执行成功后自动移除
+- 主题：不引入外部 Aurora 主题与配置插件，使用上游默认 LuCI 主题；保留 bootstrap 兜底
+- 首次开机：`files/etc/uci-defaults/zzz-custom-defaults` 将主机名设为机型名（`F7005MV3` / `F7005TV3`）；执行成功后自动移除
 - 精确移除：WireGuard 用户态（`wireguard-tools` / `luci-proto-wireguard` / `rpcd-mod-wireguard`）与 SQM（`npu-qos` / `sqm-npu-policy` / `luci-app-zte-sqm`）；保留 `kmod-wireguard`
 - 基础包：`luci-app-zte-pon`、`luci-i18n-base-zh-cn`、`luci-app-zte-iptv`、`zte-iptv-omcproxy`、`zte-iptv-msd`、`luci-i18n-zte-pon-zh-cn`、`luci-i18n-zte-iptv-zh-cn`
 - 显式排除：`mcfast`、`luci-app-prism`、`luci-app-flowproxy`、zmesh、`zte-oc`、`zte-audit`

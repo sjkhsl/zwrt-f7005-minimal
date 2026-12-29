@@ -182,25 +182,15 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Clone Aurora theme and config package at fixed tags
-        working-directory: zwrt
-        run: |
-          git clone --depth 1 --branch v1.4.0 https://github.com/eamonxg/luci-theme-aurora.git package/luci-theme-aurora
-          git clone --depth 1 --branch v1.2.5 https://github.com/eamonxg/luci-app-aurora-config.git package/luci-app-aurora-config
-
-      - name: Create first-boot custom defaults (hostname + Aurora theme)
+      - name: Create first-boot custom defaults (hostname)
         working-directory: zwrt
         run: |
           mkdir -p files/etc/uci-defaults
           cat > files/etc/uci-defaults/zzz-custom-defaults <<EOF
           #!/bin/sh
-          # Runs after 99-default-settings* and 30_luci-theme-aurora; uci-defaults removes this file after exit 0.
+          # Runs after 99-default-settings*; uci-defaults removes this file after exit 0.
           uci set system.@system[0].hostname='${MODEL}'
           uci commit system
-          if [ -d /www/luci-static/aurora ]; then
-            uci set luci.main.mediaurlbase='/luci-static/aurora'
-            uci commit luci
-          fi
           exit 0
           EOF
           chmod 755 files/etc/uci-defaults/zzz-custom-defaults
@@ -228,7 +218,7 @@ jobs:
           check_config() {
             local fail=0 sym
             echo "--- selected target/package symbols"
-            grep -E '^CONFIG_(TARGET_zte|TARGET_zte_zx279133|TARGET_MULTI_PROFILE|TARGET_ROOTFS_(INITRAMFS|SQUASHFS)|DEVEL|CCACHE|PACKAGE_luci-app-zte-pon|PACKAGE_luci-app-zte-iptv|PACKAGE_luci-theme-aurora|PACKAGE_luci-app-aurora-config|PACKAGE_luci-i18n-aurora-config-zh-cn|PACKAGE_kmod-wireguard|PACKAGE_wireguard-tools|PACKAGE_luci-proto-wireguard|PACKAGE_rpcd-mod-wireguard|PACKAGE_npu-qos|PACKAGE_sqm-npu-policy|PACKAGE_luci-app-zte-sqm)' .config | sort || true
+            grep -E '^CONFIG_(TARGET_zte|TARGET_zte_zx279133|TARGET_MULTI_PROFILE|TARGET_ROOTFS_(INITRAMFS|SQUASHFS)|DEVEL|CCACHE|PACKAGE_luci-app-zte-pon|PACKAGE_luci-app-zte-iptv|PACKAGE_kmod-wireguard|PACKAGE_wireguard-tools|PACKAGE_luci-proto-wireguard|PACKAGE_rpcd-mod-wireguard|PACKAGE_npu-qos|PACKAGE_sqm-npu-policy|PACKAGE_luci-app-zte-sqm)' .config | sort || true
 
             for sym in \
               CONFIG_TARGET_zte_zx279133_DEVICE_${PROFILE} \
@@ -238,9 +228,6 @@ jobs:
               CONFIG_CCACHE \
               CONFIG_PACKAGE_luci-app-zte-pon \
               CONFIG_PACKAGE_luci-app-zte-iptv \
-              CONFIG_PACKAGE_luci-theme-aurora \
-              CONFIG_PACKAGE_luci-app-aurora-config \
-              CONFIG_PACKAGE_luci-i18n-aurora-config-zh-cn \
               CONFIG_PACKAGE_kmod-wireguard
             do
               if grep -qx "${sym}=y" .config; then
@@ -258,6 +245,9 @@ jobs:
               CONFIG_PACKAGE_luci-app-zmesh \
               CONFIG_PACKAGE_zmeshd \
               CONFIG_PACKAGE_zmeshd-ir \
+              CONFIG_PACKAGE_luci-theme-aurora \
+              CONFIG_PACKAGE_luci-app-aurora-config \
+              CONFIG_PACKAGE_luci-i18n-aurora-config-zh-cn \
               CONFIG_PACKAGE_zmesh-ctl \
               CONFIG_PACKAGE_luci-app-zte-oc \
               CONFIG_PACKAGE_luci-app-zte-audit \
@@ -295,9 +285,8 @@ jobs:
           fi
           test -x files/etc/uci-defaults/zzz-custom-defaults
           grep -q "${MODEL}" files/etc/uci-defaults/zzz-custom-defaults
-          grep -q "/luci-static/aurora" files/etc/uci-defaults/zzz-custom-defaults
           echo "=== final .config core list ==="
-          grep -E '^CONFIG_PACKAGE_(luci-app-zte-pon|luci-app-zte-iptv|luci-theme-aurora|luci-app-aurora-config|luci-i18n-aurora-config-zh-cn|kmod-wireguard)=y$' .config | sort
+          grep -E '^CONFIG_PACKAGE_(luci-app-zte-pon|luci-app-zte-iptv|kmod-wireguard)=y$' .config | sort
 
       - name: Download sources
         working-directory: zwrt
@@ -327,10 +316,10 @@ jobs:
           echo "manifest=$man"
           [ -n "$man" ]
           cat "$man"
-          for p in luci-app-zte-pon luci-app-zte-iptv luci-theme-aurora luci-app-aurora-config luci-i18n-aurora-config-zh-cn kmod-wireguard; do
+          for p in luci-app-zte-pon luci-app-zte-iptv kmod-wireguard; do
             if grep -qE "^${p} " "$man"; then echo "OK manifest ${p}"; else echo "::error::manifest missing ${p}"; exit 1; fi
           done
-          for p in wireguard-tools luci-proto-wireguard rpcd-mod-wireguard npu-qos sqm-npu-policy luci-app-zte-sqm mcfast; do
+          for p in wireguard-tools luci-proto-wireguard rpcd-mod-wireguard npu-qos sqm-npu-policy luci-app-zte-sqm mcfast luci-theme-aurora luci-app-aurora-config luci-i18n-aurora-config-zh-cn; do
             if grep -qE "^${p} " "$man"; then echo "::error::manifest must not contain ${p}"; exit 1; else echo "OK manifest excludes ${p}"; fi
           done
 
@@ -402,5 +391,5 @@ jobs:
             gh release create "$TAG" artifacts/* \
               --repo "$GITHUB_REPOSITORY" \
               --title "ZWRT F7005 minimal ${TAG}" \
-              --notes "ZWRT F7005 minimal firmware. Upstream fxfall/ZWRT@next (${{ needs.prepare.outputs.sha }}); default Aurora theme, model hostname, PON + IPTV + zh-cn; WireGuard userland and SQM removed from image; mcfast/proxy/zmesh/oc/audit excluded."
+              --notes "ZWRT F7005 minimal firmware. Upstream fxfall/ZWRT@next (${{ needs.prepare.outputs.sha }}); upstream default LuCI theme (no external Aurora plugins), model hostname, PON + IPTV + zh-cn; WireGuard userland and SQM removed from image; mcfast/proxy/zmesh/oc/audit excluded."
           fi
