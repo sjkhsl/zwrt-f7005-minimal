@@ -1,10 +1,19 @@
-name: Build ZWRT F7005MV3 minimal
+name: Build ZWRT F7005 minimal (MV3 / TV3)
 
 on:
   workflow_dispatch:
     inputs:
+      device:
+        description: "Device to build"
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - F7005MV3
+          - F7005TV3
       tag:
-        description: "Optional release tag; leave empty to auto-generate"
+        description: "Optional Release tag suffix (appended to auto tag)"
         required: false
         default: ""
         type: string
@@ -13,21 +22,76 @@ permissions:
   contents: write
 
 concurrency:
-  group: zwrt-f7005mv3-minimal
+  group: zwrt-f7005-minimal-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  DEVICE: zte_f7005mv3
-  CONFIG_FILE: configs/f7005mv3-minimal.config
   CCACHE_COMPILERCHECK: content
   CCACHE_SLOPPINESS: file_macro,locale,time_macros
   CCACHE_MAXSIZE: 4G
 
 jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.meta.outputs.matrix }}
+      tag: ${{ steps.meta.outputs.tag }}
+      sha: ${{ steps.meta.outputs.sha }}
+    steps:
+      - name: Resolve matrix, upstream SHA and release tag
+        id: meta
+        run: |
+          set -euo pipefail
+          DEVICE='${{ inputs.device }}'
+          case "$DEVICE" in
+            all)
+              MATRIX='{"include":[{"model":"F7005MV3","profile":"zte_f7005mv3"},{"model":"F7005TV3","profile":"zte_f7005tv3"}]}'
+              ;;
+            F7005MV3)
+              MATRIX='{"include":[{"model":"F7005MV3","profile":"zte_f7005mv3"}]}'
+              ;;
+            F7005TV3)
+              MATRIX='{"include":[{"model":"F7005TV3","profile":"zte_f7005tv3"}]}'
+              ;;
+            *)
+              echo "::error::unsupported device: $DEVICE"
+              exit 1
+              ;;
+          esac
+          SHA=$(git ls-remote https://github.com/fxfall/ZWRT.git refs/heads/next | awk 'NR==1{print $1}')
+          if [ -z "$SHA" ]; then
+            echo "::error::failed to resolve fxfall/ZWRT next SHA"
+            exit 1
+          fi
+          SHORT_SHA=$(printf '%s' "$SHA" | cut -c1-7)
+          BUILD_DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
+          TAG="zwrt-f7005-${BUILD_DATE}-${SHORT_SHA}"
+          SUFFIX='${{ inputs.tag }}'
+          if [ -n "$SUFFIX" ]; then
+            if ! printf '%s' "$SUFFIX" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+              echo "::error::tag suffix contains unsupported characters: $SUFFIX"
+              exit 1
+            fi
+            TAG="${TAG}-${SUFFIX}"
+          fi
+          echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "device=${DEVICE}"
+          echo "upstream_sha=${SHA}"
+          echo "release_tag=${TAG}"
+
   build:
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 300
-
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    env:
+      MODEL: ${{ matrix.model }}
+      PROFILE: ${{ matrix.profile }}
+      UPSTREAM_SHA: ${{ needs.prepare.outputs.sha }}
     steps:
       - name: Checkout build repository
         uses: actions/checkout@v4
@@ -71,32 +135,46 @@ jobs:
           df -h /
 
       - name: Shallow clone fxfall/ZWRT next (pure upstream)
-        id: zwrt
         run: |
+          set -euo pipefail
           git clone --depth 1 --branch next https://github.com/fxfall/ZWRT.git zwrt
-          SHA=$(git -C zwrt rev-parse --short HEAD)
-          DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
-          AUTO_TAG="zwrt-f7005mv3-${DATE}-${SHA}"
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="$AUTO_TAG"; fi
-          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "upstream_sha=$SHA"
-          echo "release_tag=$TAG"
-          git -C zwrt log -1 --format='%h %ad %s' --date=iso
+          cd zwrt
+          CURRENT=$(git rev-parse HEAD)
+          if [ "$CURRENT" != "${UPSTREAM_SHA}" ]; then
+            echo "Upstream moved after prepare: prepare=${UPSTREAM_SHA}, clone=${CURRENT}; fetching prepared commit"
+            git fetch --depth 1 origin "${UPSTREAM_SHA}"
+            git checkout --detach "${UPSTREAM_SHA}"
+          fi
+          echo "upstream_sha=$(git rev-parse --short=7 HEAD)"
+          git log -1 --format='%h %ad %s' --date=iso
 
-      # Restore after clone, as issue #269 notes: an existing zwrt/ directory
-      # would make git clone fail.
       - name: Restore ccache and dl cache
         uses: actions/cache@v4
         with:
           path: |
             zwrt/.ccache
             zwrt/dl
-          key: zwrt-ccache-${{ hashFiles('configs/**') }}-${{ github.run_id }}
+          key: zwrt-ccache-${{ matrix.model }}-${{ hashFiles('configs/**') }}-${{ github.run_id }}
           restore-keys: |
-            zwrt-ccache-${{ hashFiles('configs/**') }}-
-            zwrt-ccache-
+            zwrt-ccache-${{ matrix.model }}-${{ hashFiles('configs/**') }}-
+            zwrt-ccache-${{ matrix.model }}-
+
+      - name: Comment out WireGuard userland and SQM selections in Config.in
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+          F=target/linux/zte/image/Config.in
+          sed -i -E 's/^([[:space:]]*select[[:space:]]+PACKAGE_wireguard-tools)([[:space:]]|$)/# \1\2/' "$F"
+          sed -i -E 's/^([[:space:]]*select[[:space:]]+PACKAGE_luci-proto-wireguard)([[:space:]]|$)/# \1\2/' "$F"
+          sed -i -E 's/^([[:space:]]*select[[:space:]]+PACKAGE_npu-qos)([[:space:]]|$)/# \1\2/' "$F"
+          sed -i -E 's/^([[:space:]]*select[[:space:]]+PACKAGE_sqm-npu-policy)([[:space:]]|$)/# \1\2/' "$F"
+          sed -i -E 's/^([[:space:]]*select[[:space:]]+PACKAGE_luci-app-zte-sqm)([[:space:]]|$)/# \1\2/' "$F"
+          # Hard requirement: never remove the kernel module dependency.
+          grep -qE '^[[:space:]]*select PACKAGE_kmod-wireguard$' "$F"
+          n=$(grep -Ec '^#[[:space:]]+select PACKAGE_(wireguard-tools|luci-proto-wireguard|npu-qos|sqm-npu-policy|luci-app-zte-sqm)([[:space:]]|$)' "$F")
+          echo "commented_select_count=${n}"
+          [ "$n" -eq 5 ]
+          rm -rf tmp/
 
       - name: Update and install upstream feeds
         working-directory: zwrt
@@ -104,34 +182,66 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Apply minimal config and validate defconfig
+      - name: Clone Aurora theme and config package at fixed tags
+        working-directory: zwrt
+        run: |
+          git clone --depth 1 --branch v1.4.0 https://github.com/eamonxg/luci-theme-aurora.git package/luci-theme-aurora
+          git clone --depth 1 --branch v1.2.5 https://github.com/eamonxg/luci-app-aurora-config.git package/luci-app-aurora-config
+
+      - name: Create first-boot custom defaults (hostname + Aurora theme)
+        working-directory: zwrt
+        run: |
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/zzz-custom-defaults <<EOF
+          #!/bin/sh
+          # Runs after 99-default-settings* and 30_luci-theme-aurora; uci-defaults removes this file after exit 0.
+          uci set system.@system[0].hostname='${MODEL}'
+          uci commit system
+          if [ -d /www/luci-static/aurora ]; then
+            uci set luci.main.mediaurlbase='/luci-static/aurora'
+            uci commit luci
+          fi
+          exit 0
+          EOF
+          chmod 755 files/etc/uci-defaults/zzz-custom-defaults
+          cat files/etc/uci-defaults/zzz-custom-defaults
+
+      - name: Apply model config, disable WireGuard userland/SQM, validate defconfig
         working-directory: zwrt
         env:
           CCACHE_DIR: ${{ github.workspace }}/zwrt/.ccache
-          ENABLE_CCACHE: "true"
         run: |
           set -o pipefail
-          cp "../${CONFIG_FILE}" .config
-          printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> .config
+          cp "../configs/${MODEL}.config" .config
+          cat >> .config <<'EOF'
+
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          # CONFIG_PACKAGE_wireguard-tools is not set
+          # CONFIG_PACKAGE_luci-proto-wireguard is not set
+          # CONFIG_PACKAGE_rpcd-mod-wireguard is not set
+          # CONFIG_PACKAGE_npu-qos is not set
+          # CONFIG_PACKAGE_sqm-npu-policy is not set
+          # CONFIG_PACKAGE_luci-app-zte-sqm is not set
+          EOF
 
           check_config() {
             local fail=0 sym
             echo "--- selected target/package symbols"
-            grep -E '^CONFIG_(TARGET_zte|TARGET_zte_zx279133|TARGET_ROOTFS_(INITRAMFS|SQUASHFS)|DEVEL|CCACHE|PACKAGE_luci-app-zte-pon|PACKAGE_luci-app-zte-iptv|PACKAGE_zte-iptv-omcproxy|PACKAGE_zte-iptv-msd|PACKAGE_luci-i18n-base-zh-cn|PACKAGE_luci-i18n-zte-pon-zh-cn|PACKAGE_luci-i18n-zte-iptv-zh-cn)' .config | sort || true
+            grep -E '^CONFIG_(TARGET_zte|TARGET_zte_zx279133|TARGET_MULTI_PROFILE|TARGET_ROOTFS_(INITRAMFS|SQUASHFS)|DEVEL|CCACHE|PACKAGE_luci-app-zte-pon|PACKAGE_luci-app-zte-iptv|PACKAGE_luci-theme-aurora|PACKAGE_luci-app-aurora-config|PACKAGE_luci-i18n-aurora-config-zh-cn|PACKAGE_kmod-wireguard|PACKAGE_wireguard-tools|PACKAGE_luci-proto-wireguard|PACKAGE_rpcd-mod-wireguard|PACKAGE_npu-qos|PACKAGE_sqm-npu-policy|PACKAGE_luci-app-zte-sqm)' .config | sort || true
 
             for sym in \
-              CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3 \
+              CONFIG_TARGET_zte_zx279133_DEVICE_${PROFILE} \
               CONFIG_TARGET_ROOTFS_INITRAMFS \
               CONFIG_TARGET_ROOTFS_SQUASHFS \
               CONFIG_DEVEL \
               CONFIG_CCACHE \
               CONFIG_PACKAGE_luci-app-zte-pon \
-              CONFIG_PACKAGE_luci-i18n-base-zh-cn \
               CONFIG_PACKAGE_luci-app-zte-iptv \
-              CONFIG_PACKAGE_zte-iptv-omcproxy \
-              CONFIG_PACKAGE_zte-iptv-msd \
-              CONFIG_PACKAGE_luci-i18n-zte-pon-zh-cn \
-              CONFIG_PACKAGE_luci-i18n-zte-iptv-zh-cn
+              CONFIG_PACKAGE_luci-theme-aurora \
+              CONFIG_PACKAGE_luci-app-aurora-config \
+              CONFIG_PACKAGE_luci-i18n-aurora-config-zh-cn \
+              CONFIG_PACKAGE_kmod-wireguard
             do
               if grep -qx "${sym}=y" .config; then
                 echo "OK   ${sym}"
@@ -151,30 +261,43 @@ jobs:
               CONFIG_PACKAGE_zmesh-ctl \
               CONFIG_PACKAGE_luci-app-zte-oc \
               CONFIG_PACKAGE_luci-app-zte-audit \
-              CONFIG_PACKAGE_zte-audit
+              CONFIG_PACKAGE_zte-audit \
+              CONFIG_TARGET_MULTI_PROFILE
             do
               if grep -qx "${bad}=y" .config; then
                 echo "FORBIDDEN ${bad}=y"
                 fail=1
               fi
             done
+
+            for bad in \
+              CONFIG_PACKAGE_wireguard-tools \
+              CONFIG_PACKAGE_luci-proto-wireguard \
+              CONFIG_PACKAGE_rpcd-mod-wireguard \
+              CONFIG_PACKAGE_npu-qos \
+              CONFIG_PACKAGE_sqm-npu-policy \
+              CONFIG_PACKAGE_luci-app-zte-sqm
+            do
+              if grep -qx "${bad}=y" .config; then
+                echo "FORBIDDEN ${bad}=y"
+                fail=1
+              else
+                echo "OK not set ${bad}"
+              fi
+            done
             return "$fail"
           }
 
           make defconfig 2>&1 | tee defconfig.log
-          grep -i '^warning' defconfig.log || true
           if ! check_config; then
-            echo "==> symbols dropped by Kconfig; retrying defconfig with the same minimal config"
-            cp "../${CONFIG_FILE}" .config
-            printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> .config
-            make defconfig 2>&1 | tee -a defconfig.log
-            if ! check_config; then
-              echo "::error::minimal .config is missing required target/packages after defconfig"
-              exit 1
-            fi
+            echo "::error::minimal .config validation failed after defconfig"
+            exit 1
           fi
-          echo "=== final .config core package list ==="
-          grep -E '^CONFIG_PACKAGE_(luci-app-zte-pon|luci-i18n-base-zh-cn|luci-app-zte-iptv|zte-iptv-omcproxy|zte-iptv-msd|luci-i18n-zte-pon-zh-cn|luci-i18n-zte-iptv-zh-cn)=y$' .config | sort
+          test -x files/etc/uci-defaults/zzz-custom-defaults
+          grep -q "${MODEL}" files/etc/uci-defaults/zzz-custom-defaults
+          grep -q "/luci-static/aurora" files/etc/uci-defaults/zzz-custom-defaults
+          echo "=== final .config core list ==="
+          grep -E '^CONFIG_PACKAGE_(luci-app-zte-pon|luci-app-zte-iptv|luci-theme-aurora|luci-app-aurora-config|luci-i18n-aurora-config-zh-cn|kmod-wireguard)=y$' .config | sort
 
       - name: Download sources
         working-directory: zwrt
@@ -196,67 +319,86 @@ jobs:
           ccache -s || true
           df -h /
 
-      - name: Verify manifest contains required packages
+      - name: Verify manifest contains required packages and excludes forbidden ones
         working-directory: zwrt
         run: |
+          set -euo pipefail
           man=$(find bin/targets -type f -name '*.manifest' ! -path '*/packages/*' | head -1)
           echo "manifest=$man"
-          if [ -z "$man" ]; then
-            echo "::error::no image manifest found"
-            exit 1
-          fi
+          [ -n "$man" ]
           cat "$man"
-          for p in luci-app-zte-pon luci-app-zte-iptv zte-iptv-omcproxy zte-iptv-msd; do
-            if grep -qE "^${p} " "$man"; then
-              echo "OK   manifest contains ${p}"
-            else
-              echo "::error::manifest is missing ${p}"
-              exit 1
-            fi
+          for p in luci-app-zte-pon luci-app-zte-iptv luci-theme-aurora luci-app-aurora-config luci-i18n-aurora-config-zh-cn kmod-wireguard; do
+            if grep -qE "^${p} " "$man"; then echo "OK manifest ${p}"; else echo "::error::manifest missing ${p}"; exit 1; fi
           done
-          for p in luci-i18n-base-zh-cn luci-i18n-zte-pon-zh-cn luci-i18n-zte-iptv-zh-cn; do
-            if grep -qE "^${p} " "$man"; then
-              echo "OK   manifest contains ${p}"
-            else
-              echo "::warning::manifest does not list ${p}"
-            fi
+          for p in wireguard-tools luci-proto-wireguard rpcd-mod-wireguard npu-qos sqm-npu-policy luci-app-zte-sqm mcfast; do
+            if grep -qE "^${p} " "$man"; then echo "::error::manifest must not contain ${p}"; exit 1; else echo "OK manifest excludes ${p}"; fi
           done
 
-      - name: Collect firmware artifacts
+      - name: Collect, rename and checksum firmware artifacts
+        working-directory: zwrt
         run: |
           set -euo pipefail
-          mkdir -p release
-          find zwrt/bin/targets -type f ! -path '*/packages/*' | sort
-          mapfile -t sysup < <(find zwrt/bin/targets -type f -name '*squashfs-sysupgrade.bin' ! -path '*/packages/*')
-          mapfile -t initram < <(find zwrt/bin/targets -type f -name '*initramfs.itb' ! -path '*/packages/*')
-          mapfile -t manifests < <(find zwrt/bin/targets -type f -name '*.manifest' ! -path '*/packages/*')
-          mapfile -t sums < <(find zwrt/bin/targets -type f -name 'sha256sums' ! -path '*/packages/*')
-          [ "${#sysup[@]}" -ge 1 ] || { echo "::error::no squashfs-sysupgrade.bin"; exit 1; }
-          [ "${#initram[@]}" -ge 1 ] || { echo "::error::no initramfs.itb"; exit 1; }
-          [ "${#manifests[@]}" -ge 1 ] || { echo "::error::no .manifest"; exit 1; }
-          [ "${#sums[@]}" -ge 1 ] || { echo "::error::no sha256sums"; exit 1; }
-          cp "${sysup[@]}" "${initram[@]}" "${manifests[@]}" "${sums[@]}" release/
-          ls -lh release/
-          (cd release && sha256sum * > SHA256SUMS.verify && cat SHA256SUMS.verify)
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          BUILD_DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
+          BASE="${MODEL}-${BUILD_DATE}-${SHORT_SHA}"
+          mkdir -p ../release
+          TARGET=bin/targets/zte/zx279133
+          find "$TARGET" -maxdepth 1 -type f -printf '%f\n' | sort
+          sysup=$(find "$TARGET" -maxdepth 1 -type f -name '*squashfs-sysupgrade.bin' | head -1)
+          initram=$(find "$TARGET" -maxdepth 1 -type f -name '*initramfs.itb' | head -1)
+          man=$(find "$TARGET" -maxdepth 1 -type f -name '*.manifest' | head -1)
+          [ -n "$sysup" ] && [ -n "$initram" ] && [ -n "$man" ]
+          cp "$sysup" "../release/${BASE}-squashfs-sysupgrade.bin"
+          cp "$initram" "../release/${BASE}-initramfs.itb"
+          cp "$man" "../release/${BASE}.manifest"
+          for f in "$TARGET"/*factory*.bin; do
+            [ -e "$f" ] || continue
+            cp "$f" "../release/${BASE}-factory.bin"
+            break
+          done
+          (
+            cd ../release
+            files=("${BASE}-squashfs-sysupgrade.bin" "${BASE}-initramfs.itb" "${BASE}.manifest")
+            [ -f "${BASE}-factory.bin" ] && files+=("${BASE}-factory.bin")
+            sha256sum "${files[@]}" > "${BASE}-sha256sums.txt"
+            sha256sum -c "${BASE}-sha256sums.txt"
+          )
+          ls -lh ../release/
+          if ls ../release/ | grep -Eiq 'zwrt|immortalwrt'; then
+            echo "::error::old upstream filename prefix leaked into release directory"
+            exit 1
+          fi
 
       - name: Upload Actions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zwrt-f7005mv3-minimal-${{ github.run_number }}
+          name: firmware-${{ matrix.model }}-${{ github.run_number }}
           path: release/
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish GitHub Release
+  release:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all matrix artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish single GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.zwrt.outputs.tag }}"
+          ls -lh artifacts/
+          TAG="${{ needs.prepare.outputs.tag }}"
           echo "release_tag=$TAG"
-          NOTES="Source: fxfall/ZWRT@next (${{ steps.zwrt.outputs.sha }}). Config: ${CONFIG_FILE}. Minimal F7005MV3 image with PON + IPTV + zh-cn; mcfast/proxy/zmesh/oc/audit excluded."
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release/* --clobber
+            gh release upload "$TAG" artifacts/* --clobber
           else
-            gh release create "$TAG" release/* --title "ZWRT F7005MV3 minimal ${TAG}" --notes "$NOTES"
+            gh release create "$TAG" artifacts/* \
+              --title "ZWRT F7005 minimal ${TAG}" \
+              --notes "ZWRT F7005 minimal firmware. Upstream fxfall/ZWRT@next (${{ needs.prepare.outputs.sha }}); default Aurora theme, model hostname, PON + IPTV + zh-cn; WireGuard userland and SQM removed from image; mcfast/proxy/zmesh/oc/audit excluded."
           fi
