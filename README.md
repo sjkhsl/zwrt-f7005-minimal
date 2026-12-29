@@ -7,7 +7,7 @@
 - Profiles:
   - `F7005MV3` -> `zte_f7005mv3`
   - `F7005TV3` -> `zte_f7005tv3`
-- Configs: [`configs/f7005mv3.config`](configs/f7005mv3.config)、[`configs/f7005tv3.config`](configs/f7005tv3.config)
+- Configs: [`configs/F7005MV3.config`](configs/F7005MV3.config)、[`configs/F7005TV3.config`](configs/F7005TV3.config)
 - Workflow: [`.github/workflows/build-zwrt.yml`](.github/workflows/build-zwrt.yml)
 - Trigger: `workflow_dispatch` only
   - `device`: `all` / `F7005MV3` / `F7005TV3`（默认 `all`）
