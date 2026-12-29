@@ -390,15 +390,17 @@ jobs:
       - name: Publish single GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           ls -lh artifacts/
           TAG="${{ needs.prepare.outputs.tag }}"
           echo "release_tag=$TAG"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" artifacts/* --clobber
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG" artifacts/* \
+              --repo "$GITHUB_REPOSITORY" \
               --title "ZWRT F7005 minimal ${TAG}" \
               --notes "ZWRT F7005 minimal firmware. Upstream fxfall/ZWRT@next (${{ needs.prepare.outputs.sha }}); default Aurora theme, model hostname, PON + IPTV + zh-cn; WireGuard userland and SQM removed from image; mcfast/proxy/zmesh/oc/audit excluded."
           fi
